@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import VectorField from "./components/VectorField";
 import Pipeline, { stageRealDur, type StageStatus, type LogLine } from "./components/Pipeline";
 import TelemetryPanel, { type Tele } from "./components/TelemetryPanel";
+import IngestPanel from "./components/IngestPanel";
 import ChunksPanel from "./components/ChunksPanel";
 import Architecture from "./components/Architecture";
 import Reveal from "./components/Reveal";
@@ -473,11 +474,26 @@ export default function App() {
           />
         </section>
 
+        {/* ============ ingest plane ============ */}
+        <section className="mt-16" aria-label="Ingest plane">
+          <Reveal>
+            <div className="flex items-baseline gap-4 mb-5 flex-wrap">
+              <span className="font-mono text-[11px] text-lime tracking-[0.2em]">01 · INGEST PLANE</span>
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-fog">
+                1,000,000 records — <span className="text-lime">already indexed</span>
+              </h2>
+            </div>
+          </Reveal>
+          <Reveal delay={90}>
+            <IngestPanel reduced={reduced} />
+          </Reveal>
+        </section>
+
         {/* ============ telemetry ============ */}
         <section className="mt-14" aria-label="Telemetry">
           <Reveal>
             <div className="flex items-baseline gap-4 mb-5">
-              <span className="font-mono text-[11px] text-teal tracking-[0.2em]">01 · TELEMETRY</span>
+              <span className="font-mono text-[11px] text-teal tracking-[0.2em]">02 · TELEMETRY</span>
               <h2 className="font-display text-2xl sm:text-3xl font-bold text-fog">Inside the two-second budget</h2>
             </div>
           </Reveal>
@@ -497,7 +513,7 @@ export default function App() {
         <section className="mt-16" aria-label="Architecture">
           <Reveal>
             <div className="flex items-baseline gap-4 mb-5">
-              <span className="font-mono text-[11px] text-sky tracking-[0.2em]">02 · ARCHITECTURE</span>
+              <span className="font-mono text-[11px] text-sky tracking-[0.2em]">03 · ARCHITECTURE</span>
               <h2 className="font-display text-2xl sm:text-3xl font-bold text-fog">Eight shards, one budget</h2>
             </div>
           </Reveal>
@@ -510,7 +526,7 @@ export default function App() {
         <section className="mt-16" aria-label="Latency ledger">
           <Reveal>
             <div className="flex items-baseline gap-4 mb-5">
-              <span className="font-mono text-[11px] text-amber tracking-[0.2em]">03 · LATENCY LEDGER</span>
+              <span className="font-mono text-[11px] text-amber tracking-[0.2em]">04 · LATENCY LEDGER</span>
               <h2 className="font-display text-2xl sm:text-3xl font-bold text-fog">Every millisecond, accounted</h2>
             </div>
           </Reveal>
