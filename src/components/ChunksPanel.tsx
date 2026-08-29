@@ -5,8 +5,14 @@ import { Doc } from "./icons";
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function Highlight({ text, tokens }: { text: string; tokens: string[] }): ReactNode {
-  if (tokens.length === 0) return text;
-  const re = useMemo(() => new RegExp(`\\b(${tokens.map(esc).join("|")})`, "gi"), [tokens]);
+  /* useMemo is called unconditionally: the token list can be empty on one render
+     and populated on the next for the same mounted instance, so no early return
+     may precede it (hook count must stay stable). */
+  const re = useMemo(
+    () => (tokens.length > 0 ? new RegExp(`\\b(${tokens.map(esc).join("|")})`, "gi") : null),
+    [tokens],
+  );
+  if (!re) return text;
   const parts = text.split(re);
   return parts.map((p, i) =>
     i % 2 === 1 ? <mark key={i}>{p}</mark> : <span key={i}>{p}</span>,

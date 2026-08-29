@@ -9,7 +9,7 @@ import Reveal from "./components/Reveal";
 import { Mark, ArrowRun, ClockIc, Needle, CacheIc, Stream } from "./components/icons";
 import {
   STAGES, LEDGER, LEDGER_TOTAL, SLA_MS, EXAMPLE_QUERIES,
-  searchCorpus, buildAnswer, type Hit,
+  searchCorpus, buildAnswer, tokenizeQuery, type Hit,
 } from "./lib/corpus";
 
 /* ---------------- hooks & helpers ---------------- */
@@ -82,7 +82,7 @@ function Clock() {
   return (
     <span className="font-mono text-[11px] text-mist mono-nums inline-flex items-center gap-1.5">
       <ClockIc size={13} className="text-dim" />
-      {now.toTimeString().slice(0, 8)} UTC
+      {now.toISOString().slice(11, 19)} UTC
     </span>
   );
 }
@@ -94,6 +94,7 @@ export default function App() {
 
   const [query, setQuery] = useState("");
   const [shake, setShake] = useState(false);
+  const [qError, setQError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [runId, setRunId] = useState(0);
   const [stageStates, setStageStates] = useState<Record<string, StageStatus>>({});
@@ -167,6 +168,20 @@ export default function App() {
       window.setTimeout(() => setShake(false), 500);
       return;
     }
+
+    /* pre-flight: a query that tokenizes to zero searchable terms (only punctuation
+       or stop words) would make the ranker score every document on hash jitter alone
+       and return confidently wrong "grounded" hits — reject it before the pipeline runs. */
+    if (tokenizeQuery(q).length === 0) {
+      setQError(
+        "0 searchable terms — stop words & punctuation were all filtered. Add a concrete noun (refund, latency, onboarding, invoice…).",
+      );
+      pushLog("422 REJECTED · query tokenizes to zero searchable terms", "rose");
+      setShake(true);
+      window.setTimeout(() => setShake(false), 500);
+      return;
+    }
+    setQError(null);
 
     const id = ++runSeq.current;
     runningRef.current = true;
@@ -349,7 +364,10 @@ export default function App() {
                 <span className="font-mono text-[12px] text-teal whitespace-nowrap hidden sm:inline">needle@prod-01 ▸</span>
                 <input
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    if (qError) setQError(null);
+                  }}
                   onKeyDown={(e) => e.key === "Enter" && runQuery()}
                   placeholder="ask across 1,000,000 records…"
                   className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[13px] text-fog placeholder:text-dim/70"
@@ -357,6 +375,14 @@ export default function App() {
                 />
                 <span className="caret font-mono text-teal text-[13px] -ml-1">▍</span>
               </div>
+              {qError && (
+                <div
+                  role="alert"
+                  className="mt-2 px-2.5 py-1.5 rounded-sm border border-rose/30 bg-rose/10 font-mono text-[10.5px] leading-relaxed text-rose fadeup"
+                >
+                  ERR-422 · {qError}
+                </div>
+              )}
               <div className="flex flex-wrap gap-1.5 mt-3">
                 {EXAMPLE_QUERIES.map((q) => (
                   <button

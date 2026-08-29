@@ -267,6 +267,10 @@ const tokenize = (s: string) =>
     .map((t) => (t.length > 4 && t.endsWith("s") ? t.slice(0, -1) : t))
     .filter((t) => t.length > 2 && !STOP.has(t));
 
+/** Unique searchable terms after stop-word / length filtering.
+    Exported so the console can pre-flight queries before spending the pipeline budget. */
+export const tokenizeQuery = (s: string) => [...new Set(tokenize(s))];
+
 interface Indexed {
   chunk: Chunk;
   title: Set<string>;
@@ -291,7 +295,11 @@ export interface SearchResult {
 }
 
 export function searchCorpus(query: string, k = 6): SearchResult {
-  const qTokens = [...new Set(tokenize(query))];
+  const qTokens = tokenizeQuery(query);
+  /* No searchable terms → never run the ranking pass: with an empty token set every
+     document would score on hash jitter alone and the UI would fabricate "grounded"
+     hits. Return an empty result set instead. */
+  if (qTokens.length === 0) return { hits: [], candidates: 0, queryTokens: [] };
   const scored: { c: Chunk; raw: number; lex: boolean }[] = [];
 
   for (const ix of INDEX) {
