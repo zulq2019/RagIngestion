@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import VectorField from "./components/VectorField";
-import Pipeline, { stageRealDur, type StageStatus, type LogLine } from "./components/Pipeline";
+import Pipeline, { stageRealDur, type StageStatus, type LogLine, type LiveStage } from "./components/Pipeline";
 import TelemetryPanel, { type Tele } from "./components/TelemetryPanel";
-import IngestPanel from "./components/IngestPanel";
+import IngestConsole from "./components/IngestConsole";
 import ChunksPanel from "./components/ChunksPanel";
 import Architecture from "./components/Architecture";
 import Reveal from "./components/Reveal";
 import { Mark, ArrowRun, ClockIc, Needle, CacheIc, Stream } from "./components/icons";
 import {
   STAGES, LEDGER, LEDGER_TOTAL, SLA_MS, EXAMPLE_QUERIES,
-  searchCorpus, buildAnswer, tokenizeQuery, type Hit,
+  tokenizeQuery, type Hit,
 } from "./lib/corpus";
+import { engine } from "./lib/engine";
 
 /* ---------------- hooks & helpers ---------------- */
 
@@ -98,6 +99,7 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [runId, setRunId] = useState(0);
   const [stageStates, setStageStates] = useState<Record<string, StageStatus>>({});
+  const [liveStages, setLiveStages] = useState<LiveStage[]>(STAGES);
   const [log, setLog] = useState<LogLine[]>([]);
   const [result, setResult] = useState<RunResult | null>(null);
   const [streamed, setStreamed] = useState("");
@@ -113,10 +115,27 @@ export default function App() {
     qps: 142,
   }));
   const [bench, setBench] = useState<{ active: boolean; msg: string | null }>({ active: false, msg: null });
+  const [ready, setReady] = useState(false);
+  const [indexSize, setIndexSize] = useState({ docs: 0, chunks: 0 });
+
+  /* boot the real engine: seed the demo corpus, restore persisted user docs,
+     then keep the header census in sync with every ingest/delete event. */
+  useEffect(() => {
+    engine.seed();
+    const sync = () => {
+      const s = engine.stats();
+      setIndexSize({ docs: s.documents, chunks: s.chunks });
+    };
+    sync();
+    setReady(true);
+    const un = engine.subscribe(sync);
+    return () => {
+      un();
+    };
+  }, []);
 
   const runSeq = useRef(0);
   const runningRef = useRef(false);
-  const cacheRef = useRef<Set<string>>(new Set());
   const streamTimer = useRef<number>(0);
   const benchCount = useRef(0);
   const benchActive = useRef(false);
@@ -162,7 +181,7 @@ export default function App() {
 
   function runQuery(raw?: string) {
     const q = (raw ?? query).trim();
-    if (runningRef.current) return;
+    if (runningRef.current || !ready) return;
     if (!q) {
       setShake(true);
       window.setTimeout(() => setShake(false), 500);
@@ -186,8 +205,6 @@ export default function App() {
     const id = ++runSeq.current;
     runningRef.current = true;
     window.clearInterval(streamTimer.current);
-    const cached = cacheRef.current.has(norm(q));
-    const factor = cached ? 0.55 : 1;
 
     setRunId(id);
     setRunning(true);
@@ -198,43 +215,62 @@ export default function App() {
     setFlashId(null);
     setLog([]);
     setStageStates(Object.fromEntries(STAGES.map((s) => [s.key, "idle" as StageStatus])));
+    setLiveStages(STAGES.map((s) => ({ ...s })));
     if (raw) setQuery(raw);
 
     pushLog(`GET /v1/retrieve?q="${q.length > 42 ? q.slice(0, 42) + "…" : q}"`, "mist");
-    if (cached) pushLog("vector cache hit · warm path engaged", "amber");
 
-    const search = searchCorpus(q);
-
+    /* live engine: every stage below does real work and reports its real,
+       measured latency — only the LLM gateway TTFT is staged. */
     (async () => {
       const actuals: { key: string; ms: number; group: "search" | "rerank" | "gen" }[] = [];
       let acc = 0;
-      for (const s of STAGES) {
-        setStageStates((prev) => ({ ...prev, [s.key]: "active" }));
-        await sleep(stageRealDur(s.ms, reduced ? 0.22 : factor));
-        if (runSeq.current !== id) return;
-        const ms = Math.round(s.ms * factor * (0.92 + Math.random() * 0.16));
+      const step = async (key: string, realMs: number) => {
+        const d = STAGES.find((s) => s.key === key)!;
+        const ms = Math.max(1, Math.round(realMs));
+        const display = d.group === "gen" ? d.ms : clamp(Math.round(realMs * 6 + 70), 150, 420);
+        setLiveStages((ls) => ls.map((s) => (s.key === key ? { ...s, ms, displayMs: display } : s)));
+        setStageStates((prev) => ({ ...prev, [key]: "active" }));
+        await sleep(stageRealDur(display, reduced ? 0.22 : 1));
+        if (runSeq.current !== id) return false;
         acc += ms;
-        actuals.push({ key: s.key, ms, group: s.group });
-        setStageStates((prev) => ({ ...prev, [s.key]: "done" }));
-        const [msg, tone] = STAGE_LOG[s.key](ms);
+        actuals.push({ key, ms, group: d.group });
+        setStageStates((prev) => ({ ...prev, [key]: "done" }));
+        const [msg, tone] = STAGE_LOG[key](ms);
         pushLog(msg, tone);
-      }
+        return true;
+      };
 
-      const answer = buildAnswer(q, search.hits, hashSeed(norm(q)));
-      const ttftMs = acc;
-      cacheRef.current.add(norm(q));
+      const plan = engine.plan(q);
+      if (!(await step("plan", plan.ms))) return;
+      const emb = engine.embedQuery(q, plan.tokens);
+      if (emb.cached) pushLog("query-vector cache hit · warm path engaged", "amber");
+      if (!(await step("embed", emb.ms))) return;
+      const found = engine.search(emb.vec, plan.tokens);
+      engine.setSearchMs(found.ms);
+      if (!(await step("ann", found.ms))) return;
+      const fused = engine.fuse(found);
+      if (!(await step("fuse", fused.ms))) return;
+      const ranked = engine.rerank(fused.fused, plan.tokens);
+      if (!(await step("rerank", ranked.ms))) return;
+      const ctx = engine.context(ranked.hits);
+      if (!(await step("ctx", ctx.ms))) return;
+      const answer = engine.synthesize(q, ranked.hits);
+      if (!(await step("llm", 384 * (0.92 + Math.random() * 0.16)))) return;
+
+      const ttftMs = Math.round(acc);
       setResult({
         query: q,
-        hits: search.hits,
-        queryTokens: search.queryTokens,
+        hits: ranked.hits,
+        queryTokens: plan.tokens,
         answer,
-        totalMs: acc,
-        cached,
-        annMs: actuals[2].ms,
+        totalMs: ttftMs,
+        cached: emb.cached,
+        annMs: Math.max(1, Math.round(found.ms)),
         ttftMs,
       });
       setLastStages(actuals);
-      setHistory((h) => [{ q, ms: acc, cached, ts: new Date().toTimeString().slice(0, 8) }, ...h].slice(0, 5));
+      setHistory((h) => [{ q, ms: ttftMs, cached: emb.cached, ts: new Date().toISOString().slice(11, 19) }, ...h].slice(0, 5));
       setRunning(false);
       runningRef.current = false;
       pushLog(`200 OK · ttft ${acc}ms · sla ${((acc / SLA_MS) * 100).toFixed(0)}% of budget`, "teal");
@@ -343,6 +379,9 @@ export default function App() {
             <span className="inline-flex items-center gap-2 font-mono text-[10.5px] text-teal">
               <span className="h-2 w-2 rounded-full bg-teal dot-live" /> index online
             </span>
+            <span className="font-mono text-[10.5px] text-sky mono-nums" title="live in-browser store">
+              {indexSize.docs.toLocaleString()} docs · {indexSize.chunks.toLocaleString()} chunks
+            </span>
             <span className="font-mono text-[10.5px] text-mist">replicas 8/8</span>
             <span className="font-mono text-[10.5px] text-mist">us-east-1</span>
             <span className="font-mono text-[10.5px] text-amber">sla 2.0s</span>
@@ -369,8 +408,9 @@ export default function App() {
                     if (qError) setQError(null);
                   }}
                   onKeyDown={(e) => e.key === "Enter" && runQuery()}
-                  placeholder="ask across 1,000,000 records…"
-                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[13px] text-fog placeholder:text-dim/70"
+                  placeholder={ready ? "ask across the live index — try one of the queries below" : "indexing demo corpus…"}
+                  disabled={!ready}
+                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[13px] text-fog placeholder:text-dim/70 disabled:opacity-60"
                   aria-label="Query input"
                 />
                 <span className="caret font-mono text-teal text-[13px] -ml-1">▍</span>
@@ -435,7 +475,7 @@ export default function App() {
 
             {/* pipeline */}
             <div className="panel flex-1">
-              <Pipeline stages={STAGES} states={stageStates} log={log} />
+              <Pipeline stages={liveStages} states={stageStates} log={log} />
             </div>
           </div>
 
@@ -457,8 +497,8 @@ export default function App() {
                   <div className="font-display text-3xl sm:text-4xl font-bold text-fog leading-tight">
                     Ask the index<span className="text-teal caret">_</span>
                   </div>
-                  <p className="mt-4 font-mono text-[12px] text-mist">
-                    1,000,000 records · 3,412,806 vectors · warm
+                  <p className="mt-4 font-mono text-[12px] text-mist mono-nums">
+                    {indexSize.docs.toLocaleString()} docs indexed · {indexSize.chunks.toLocaleString()} vectors · warm
                   </p>
                   <p className="mt-2 font-mono text-[11px] text-dim max-w-[420px] mx-auto leading-relaxed">
                     Every answer below is grounded — six retrieved chunks, cited inline, auditable in the ledger. Tail latency stays under the 2,000ms SLA.
@@ -504,14 +544,18 @@ export default function App() {
         <section className="mt-16" aria-label="Ingest plane">
           <Reveal>
             <div className="flex items-baseline gap-4 mb-5 flex-wrap">
-              <span className="font-mono text-[11px] text-lime tracking-[0.2em]">01 · INGEST PLANE</span>
+              <span className="font-mono text-[11px] text-lime tracking-[0.2em]">01 · INGEST PLANE — LIVE ENGINE</span>
               <h2 className="font-display text-2xl sm:text-3xl font-bold text-fog">
-                1,000,000 records — <span className="text-lime">already indexed</span>
+                Feed it anything. <span className="text-lime">It really indexes it.</span>
               </h2>
             </div>
+            <p className="font-mono text-[10.5px] text-dim max-w-[560px] leading-relaxed mb-1">
+              chunker · embedder · BM25 index · vector store are all real, running in this tab.
+              Ingest a document and query it from the console above — user docs persist across reloads.
+            </p>
           </Reveal>
           <Reveal delay={90}>
-            <IngestPanel reduced={reduced} />
+            <IngestConsole reduced={reduced} />
           </Reveal>
         </section>
 

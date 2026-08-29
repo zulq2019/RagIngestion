@@ -6,6 +6,9 @@ export type StageStatus = "idle" | "active" | "done";
 export const stageRealDur = (ms: number, factor = 1) =>
   Math.round(Math.min(460, Math.max(150, ms * 0.9)) * factor);
 
+/** stage.ms may carry the *measured* latency while displayMs drives the animation */
+export type LiveStage = StageDef & { displayMs?: number };
+
 export const GROUP_COLOR: Record<StageDef["group"], string> = {
   search: "#2dd4bf",
   rerank: "#fbbf24",
@@ -25,32 +28,36 @@ const TONE: Record<LogLine["tone"], string> = {
   mist: "text-mist",
 };
 
-function StageRow({ stage, status, rank }: { stage: StageDef; status: StageStatus; rank: number }) {
+function StageRow({ stage, status, rank }: { stage: LiveStage; status: StageStatus; rank: number }) {
   const [shown, setShown] = useState(0);
   const raf = useRef(0);
+  const [frac, setFrac] = useState(0);
 
   useEffect(() => {
     if (status === "idle") {
       setShown(0);
+      setFrac(0);
       return;
     }
     if (status === "done") {
       setShown(stage.ms);
+      setFrac(1);
       return;
     }
-    const dur = stageRealDur(stage.ms);
+    const dur = stageRealDur(stage.displayMs ?? stage.ms);
     const t0 = performance.now();
     const tick = (t: number) => {
       const p = Math.min(1, (t - t0) / dur);
+      setFrac(p);
       setShown(Math.round(stage.ms * (1 - Math.pow(1 - p, 2))));
       if (p < 1) raf.current = requestAnimationFrame(tick);
     };
     raf.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf.current);
-  }, [status, stage.ms]);
+  }, [status, stage.ms, stage.displayMs]);
 
   const color = GROUP_COLOR[stage.group];
-  const pct = Math.min(100, (shown / stage.ms) * 100);
+  const pct = Math.min(100, frac * 100);
 
   return (
     <div
@@ -77,7 +84,7 @@ function StageRow({ stage, status, rank }: { stage: StageDef; status: StageStatu
         />
       </span>
       <span className="font-mono text-[11px] text-right mono-nums" style={{ color: status === "idle" ? "#3d5478" : status === "done" ? color : "#e8f0fa" }}>
-        {status === "idle" ? "·" : `${shown}ms`}
+        {status === "idle" ? "·" : `${status === "done" && stage.ms < 10 ? stage.ms.toFixed(1) : shown}ms`}
       </span>
       <span className="col-span-4 -mt-0.5 mb-0.5 font-mono text-[10px] text-dim pl-[26px] truncate">{stage.comp}</span>
     </div>
@@ -85,7 +92,7 @@ function StageRow({ stage, status, rank }: { stage: StageDef; status: StageStatu
 }
 
 interface Props {
-  stages: StageDef[];
+  stages: LiveStage[];
   states: Record<string, StageStatus>;
   log: LogLine[];
 }

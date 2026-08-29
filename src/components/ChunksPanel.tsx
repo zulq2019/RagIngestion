@@ -36,8 +36,8 @@ export default function ChunksPanel({ hits, queryTokens, annMs, cached, flashId 
         <span className="font-mono text-[11px] tracking-[0.18em] text-mist">RETRIEVAL LEDGER</span>
         {hits ? (
           <span className="font-mono text-[10px] text-dim">
-            6 of 40 candidates · 1,000,000 records swept in{" "}
-            <b className="text-teal mono-nums">{annMs ?? 141}ms</b>
+            6 of 40 candidates · live index swept in{" "}
+            <b className="text-teal mono-nums">{annMs ?? "—"}ms</b>
             {cached && <b className="text-amber"> · warm cache</b>}
           </span>
         ) : (
@@ -51,7 +51,7 @@ export default function ChunksPanel({ hits, queryTokens, annMs, cached, flashId 
           <Doc size={26} className="mx-auto text-dim" />
           <p className="mt-3 font-mono text-[12px] text-dim">
             Nothing retrieved yet. Fire a query — six grounded chunks land here,
-            <br className="hidden sm:block" /> each traceable to a record inside the million.
+            <br className="hidden sm:block" /> each traceable to a record in the live index.
           </p>
         </div>
       )}
